@@ -187,6 +187,67 @@ def main():
             return 1
     else:
         log("connection check skipped (IG_ACCESS_TOKEN or IG_USER_ID not set)")
+    result = publish_one()
+    if result is None and not DRY_RUN and TOKEN:
+        # GitHub often starts scheduled runs hours late. If a post is due soon,
+        # stay in this run and wait for its exact time instead of hoping for a later run.
+        nxt = next_scheduled()
+        if nxt is not None:
+            wait = (nxt - now_utc()).total_seconds()
+            if wait <= MAX_WAIT:
+                log(f"waiting {int(wait // 60)} min for the post scheduled at {nxt.isoformat()}")
+                time.sleep(max(0, wait) + 5)
+                result = publish_one()
+            elif wait <= CHAIN_WINDOW:
+                # Too early: idle here, then hand over to the next run (never a fast loop).
+                log(f"next post at {nxt.isoformat()}; idling {MAX_WAIT // 60} min before handing over")
+                time.sleep(MAX_WAIT)
+    if result is None:
+        log("nothing to publish")
+        result = 0
+    if result == 0:  # after an error, wait for the regular schedule instead of retrying at once
+        request_next_run()
+    return result
+
+
+MAX_WAIT = int(os.environ.get("MAX_WAIT_MINUTES", "320")) * 60  # job limit is 6 hours
+CHAIN_WINDOW = 36 * 3600  # keep a run going while a post is due within 36 hours
+
+
+def now_utc():
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def next_scheduled():
+    """Earliest publish_at among approved posts that are not published yet (or None)."""
+    done = published_ids()
+    best = None
+    for d in POSTS.iterdir():
+        if not d.is_dir() or d.name in done:
+            continue
+        meta = json.loads((d / "post.json").read_text(encoding="utf-8"))
+        if meta.get("approved") is not True:
+            continue
+        at = datetime.datetime.fromisoformat(meta["publish_at"])
+        if at.tzinfo and (best is None or at < best):
+            best = at
+    return best
+
+
+def request_next_run():
+    """Tell the workflow to start the next run right away (so waiting never has gaps)."""
+    out = os.environ.get("GITHUB_OUTPUT")
+    if DRY_RUN or not TOKEN or not out:
+        return
+    nxt = next_scheduled()
+    if nxt is not None and (nxt - now_utc()).total_seconds() <= CHAIN_WINDOW:
+        with open(out, "a", encoding="utf-8") as f:
+            f.write("chain=true\n")
+        log(f"next post at {nxt.isoformat()}: next run requested")
+
+
+def publish_one():
+    """Publish the first due post. Returns an exit code, or None if nothing was due."""
     for pid, images, caption in due_posts():
         kind = "reel" if images[0].endswith(".mp4") else f"{len(images)} images"
         log(f"[due] {pid}: {kind}")
@@ -203,8 +264,7 @@ def main():
         append_log(pid, media_id)
         log(f"  published: media_id={media_id}")
         return 0  # one post per run
-    log("nothing to publish")
-    return 0
+    return None
 
 
 if __name__ == "__main__":
