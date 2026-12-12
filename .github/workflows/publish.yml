@@ -2,7 +2,10 @@ name: Instagram auto publish
 
 on:
   schedule:
-    - cron: "5 * * * *"   # every hour at :05 (UTC). GitHub may start a few minutes late.
+    # Backup timers (UTC). GitHub often starts these late or skips them,
+    # so each run also waits for posts due within ~5 hours and starts the next run itself.
+    - cron: "17 * * * *"
+    - cron: "47 * * * *"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -13,6 +16,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: instagram-publish
@@ -21,10 +25,12 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
 
       - name: Publish due post
+        id: pub
         env:
           IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
           IG_USER_ID: ${{ vars.IG_USER_ID }}
@@ -41,5 +47,12 @@ jobs:
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add published.csv
             git commit -m "Record published post"
+            git pull --rebase origin main
             git push
           fi
+
+      - name: Start the next run
+        if: steps.pub.outputs.chain == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run publish.yml --repo "$GITHUB_REPOSITORY" --ref main -f dry_run=false
