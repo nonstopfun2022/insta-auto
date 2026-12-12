@@ -73,6 +73,26 @@ def wait_ready(container_id, label, tries=36):
     raise RuntimeError(f"{label}: container not ready in time")
 
 
+MAX_HASHTAGS = 5  # Instagram allows up to 5 hashtags per post/reel (since Dec 2025)
+GENERIC_TAGS = {"#生成AI", "#ChatGPT", "#AI活用", "#仕事効率化", "#業務効率化", "#時短術",
+                "#会社員", "#公務員", "#事務職", "#AI初心者", "#仕事術"}
+CORE_TAGS = ["#ChatGPT", "#AI活用", "#仕事効率化"]
+
+
+def limit_hashtags(caption, limit=MAX_HASHTAGS):
+    """Keep at most `limit` hashtags: up to 2 topic tags first, then the core tags, then the rest in order."""
+    lines = caption.splitlines()
+    for i, line in enumerate(lines):
+        words = line.split()
+        if not words or not all(w.startswith("#") for w in words) or len(words) <= limit:
+            continue
+        topic = [w for w in words if w not in GENERIC_TAGS][:2]
+        keep = topic + [t for t in CORE_TAGS if t in words and t not in topic]
+        keep += [w for w in words if w not in keep]
+        lines[i] = " ".join(keep[:limit])
+    return "\n".join(lines)
+
+
 def published_ids():
     if not LOG.exists():
         return set()
@@ -120,7 +140,7 @@ def due_posts():
             images = sorted(p.name for p in d.glob("*.jpg"))
             if not 2 <= len(images) <= 10:
                 raise ValueError(f"{pid}: a carousel needs 2-10 JPEG images, found {len(images)}")
-        caption = (d / "caption.txt").read_text(encoding="utf-8").strip()
+        caption = limit_hashtags((d / "caption.txt").read_text(encoding="utf-8").strip())
         if len(caption) > 2200:
             raise ValueError(f"{pid}: caption is longer than 2200 characters")
         yield pid, images, caption
@@ -139,7 +159,7 @@ def publish(pid, images, caption):
             "media_type": "REELS",
             "video_url": image_url(pid, images[0]),
             "caption": caption,
-            "share_to_feed": "false",
+            "share_to_feed": "true",  # also show reels on the profile grid and followers' feed
         })
         wait_ready(c["id"], "reel", tries=72)  # video processing: up to about 6 minutes
         res = call("POST", f"{ig_id}/media_publish", {"creation_id": c["id"]})
