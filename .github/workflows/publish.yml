@@ -27,7 +27,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 350
     steps:
+      # Always use the newest main (with the newest published.csv). A run that waited in the
+      # queue would otherwise check out an old commit and post the same thing again.
       - uses: actions/checkout@v4
+        with:
+          ref: main
 
       - name: Publish due post
         id: pub
